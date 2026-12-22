@@ -41,7 +41,7 @@ We report the two gains separately. Every parallel speedup in this README is mea
 - **Scaling matches Amdahl's law.** The serial share implied by the measured speedups stays between 2.1% and 2.7% from 8 to 64 threads (Karp–Flatt; limit ≈ 42×). Because it stays flat, overhead does not grow as threads are added.
 - **The same score for every thread count.** The `intra` and `graph` versions give byte-identical output for any thread count and schedule, with forest outputs, Ma, NIQE and PI identical to the sequential baseline. Across all 1,364 timing reports (2,221 images), every image has a single PI value; the only exception is the deliberate `--rf-sum reduction` ablation switch.
 - **Agrees with the official code in MATLAB R2026b.** Ma and all three forest outputs are identical on the seven test images, and PI differs by at most 3.2 × 10⁻¹³. NIQE differs by at most 1.4 × 10⁻¹¹ over 1,037 dataset images.
-- **Whole test sets.** With 128 threads it scores 88.7 images/s on BSD100 and 39.8 images/s on PIRM test. On the 2K images of DIV2K, a split into 16 workers of 8 threads is faster than one image per thread (4.15 against 3.68 images/s) and needs a quarter of the memory (13.5 against 54.4 GiB).
+- **Whole test sets.** With 128 threads, a few image workers that each run the task graph are the fastest way to score a test set. On DIV2K (2K), 16 workers × 8 threads score 4.40 images/s, 19% more than one image per thread (3.68 images/s), with a third of the memory (16.8 GB against 54.4 GB). On BSD100 the best split reaches 89.5 images/s.
 - **No numerical libraries.** Only C++17 and OpenMP. The FFT (radix-2 and Bluestein), DCT, convolutions, QR, Jacobi SVD and eigen-decompositions are our own code. Image decoding uses the single-header `stb_image.h`.
 
 ## Method
@@ -81,7 +81,7 @@ M7 NIQE  (1.7%) ─────────────────────�
 
 ## Results
 
-All numbers below come from one formal run of the experiment pipeline at commit `f060768`, on an idle **AMD Ryzen Threadripper PRO 7985WX** (64 cores, 2 hardware threads per core, 251 GB RAM). Software: GCC 13.3.0, `-O2 -ffp-contract=off` (no `-ffast-math`), `OMP_PROC_BIND=close OMP_PLACES=cores`. Each run does one warm-up and then five timed evaluations, and we report the median. Timings exclude model loading and image decoding, except in the throughput results. Inputs are 4× bicubic super-resolution outputs of DIV2K validation images 0801–0810, at full size (2040 px wide, "2K") and as 1080×800 centre crops.
+Unless noted otherwise, the numbers below come from one formal run of the experiment pipeline at commit `f060768`, on an idle **AMD Ryzen Threadripper PRO 7985WX** (64 cores, 2 hardware threads per core, 251 GB RAM). Software: GCC 13.3.0, `-O2 -ffp-contract=off` (no `-ffast-math`), `OMP_PROC_BIND=close OMP_PLACES=cores`. Each run does one warm-up and then five timed evaluations, and we report the median. Timings exclude model loading and image decoding, except in the throughput results. Inputs are 4× bicubic super-resolution outputs of DIV2K validation images 0801–0810, at full size (2040 px wide, "2K") and as 1080×800 centre crops.
 
 ### 1. Sequential baseline: removing repeated work
 
@@ -159,21 +159,24 @@ Load balance of M6 at 64 threads (busiest thread ÷ mean, 1.00 = even): strips *
 
 ### 4. Throughput over complete test sets
 
-Images per second with 128 threads, split into `workers × threads`. Image decoding is included. Peak memory is reported for DIV2K. Rows with more than one thread per image name the version run inside each image.
+Images per second with all 128 threads, split into `workers × threads`. Image decoding is included, and higher is better. Rows with more than one thread per image name the version that runs inside each image. Peak memory is given for the whole DIV2K set.
 
-| Workers × threads | DIV2K val. (2K) | Peak memory | Urban100 | BSD100 | PIRM val. | PIRM test |
+| Workers × threads | DIV2K val. (2K) | Peak memory (DIV2K) | Urban100 | BSD100 | PIRM val. | PIRM test |
 |---|---:|---:|---:|---:|---:|---:|
-| 128 × 1 | 3.68 | 54.4 GiB | 13.3 | **88.7** | **39.9** | **39.8** |
-| 64 × 2 `intra` | 3.48 | 41.5 GiB | 14.7 | 55.9 | 36.4 | 34.3 |
-| 32 × 4 `intra` | 4.01 | 21.9 GiB | **14.8** | 37.0 | 28.5 | 27.4 |
-| 16 × 8 `intra` | **4.15** | 13.5 GiB | 12.9 | 15.5 | 14.6 | 14.5 |
-| 1 × 128 `graph` | 2.46 | 8.2 GiB | 10.0 | 27.1 | 19.1 | 19.1 |
-| 1 × 128 `intra` | 0.92 | 6.4 GiB | 3.47 | 13.4 | 7.51 | 7.51 |
+| 128 × 1 | 3.68 | 54.4 GB | 13.3 | 88.7 | 39.9 | 39.8 |
+| 64 × 2 `graph` | 3.70 | 41.2 GB | 15.6 | **89.5** | 41.8 | 39.3 |
+| 32 × 4 `graph` | 4.27 | 24.8 GB | 16.2 | 84.9 | 45.9 | 43.4 |
+| **16 × 8 `graph`** | **4.40** | 16.8 GB | **17.5** | 84.9 | **47.8** | **45.1** |
+| 16 × 8 `intra` | 4.15 | 13.5 GB | 12.9 | 15.5 | 14.6 | 14.5 |
+| 1 × 128 `graph` | 2.46 | 8.2 GB | 10.0 | 27.1 | 19.1 | 19.1 |
 
-Which split is best depends on the image size:
-- **Small images** (BSD100, PIRM): one image per thread is fastest.
-- **2K images**: a few workers with several threads each are fastest and use far less memory.
-- **Memory is tight, or one image must be scored quickly**: one `graph` worker that uses all threads.
+**The fastest split is a few workers, each running the task graph.**
+- On DIV2K (2K), 16 workers × 8 threads with `graph` score 4.40 images/s against 3.68 for one image per thread. That is **19% faster with a third of the memory** (16.8 GB against 54.4 GB).
+- 16 × 8 `graph` is also the fastest split on Urban100 and on both PIRM sets. On BSD100, 64 × 2 `graph` and one image per thread are level (89.5 and 88.7 images/s).
+- The task graph inside each worker is what makes the hybrids pay off: with `intra` inside, the same 16 × 8 split drops to 14.5–15.5 images/s on the small-image sets.
+- When memory is tight, or a single image must be scored quickly, use one `graph` worker with all threads (8.2 GB on DIV2K).
+
+The task-graph hybrid rows come from a later run of the same pipeline with the extended strategy matrix (commit `4d57e4c`, which changes only the experiment tools; the program is the one measured above).
 
 On DIV2K, decoding upcoming images on a helper thread (`--prefetch`) raises the throughput of the single `graph` worker by 12%.
 
@@ -243,8 +246,7 @@ Perceptual Index over 2 image(s): 4.695964  (mean Ma 6.402247, mean NIQE 5.79417
 
 **Which configuration to use:**
 - To score one image as fast as possible: `--mode graph` with one thread per core.
-- For a set of small images: `--mode intra --image-workers N --threads N` (one image per thread).
-- For a set of 2K images: a few workers with several threads each, e.g. `--image-workers 16 --threads 128`.
+- For a whole test set: a few workers that each run the task graph, e.g. `--mode graph --image-workers 16 --threads 128` on a 128-thread machine (one worker per 8 threads).
 
 ### Tests
 
